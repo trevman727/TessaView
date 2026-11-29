@@ -17,8 +17,10 @@ export function parseVideoUrl(raw) {
   } catch { /* invalid URL */ }
   return null;
 }
+export function keyed(entry) { return {...entry, key: entry.key || crypto.randomUUID()}; }
+export function reorder(queue, from, to) { const next=[...queue]; next.splice(to,0,next.splice(from,1)[0]); return next; }
 export function normalizeEntry(entry) {
-  if (typeof entry === 'string') return parseVideoUrl(entry);
-  if (entry && typeof entry.url === 'string') return parseVideoUrl(entry.url);
+  if (typeof entry === 'string') { const p=parseVideoUrl(entry); return p && keyed(p); }
+  if (entry && typeof entry.url === 'string') { const p=parseVideoUrl(entry.url); return p && keyed({...p,key:entry.key}); }
   return null;
 }

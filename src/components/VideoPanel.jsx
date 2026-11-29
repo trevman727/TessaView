@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { normalizeEntry, parseVideoUrl } from '../video';
+import { normalizeEntry, parseVideoUrl, keyed, reorder } from '../video';
+import QueueList from './QueueList';
 
 let youtubeApi;
 function getYoutubeApi() {
@@ -33,12 +34,13 @@ function getTwitchApi() {
   return twitchApi;
 }
 
-export default function VideoPanel({ panelId, playback }) {
+export default function VideoPanel({ panelId, playback, globalCount, claimGlobal }) {
   const [queue, setQueue] = useState(() => {
     try { return (JSON.parse(localStorage.getItem(`playlist-${panelId}`)) || []).map(normalizeEntry).filter(Boolean); }
     catch { return []; }
   });
-  const [index, setIndex] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const index = Math.max(0,queue.findIndex(e=>e.key===selected));
   const [input, setInput] = useState('');
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [error, setError] = useState('');
@@ -49,9 +51,13 @@ export default function VideoPanel({ panelId, playback }) {
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
   const current = queue[index];
-  const currentKey = current ? `${current.platform}:${current.id}` : '';
+  const currentKey = current?.key || '';
+  const currentRef=useRef(current); currentRef.current=current;
+  const queueRef=useRef(queue); queueRef.current=queue;
+  const claimed=useRef(false);
+  useEffect(()=>{ if(current){claimed.current=false;return;} if(globalCount && !claimed.current){const next=claimGlobal();if(next){claimed.current=true;setQueue([next]);setSelected(next.key);}} },[currentKey,globalCount,claimGlobal]);
 
-  useEffect(() => { localStorage.setItem(`playlist-${panelId}`, JSON.stringify(queue.map(e => e.url))); }, [panelId, queue]);
+  useEffect(() => { localStorage.setItem(`playlist-${panelId}`, JSON.stringify(queue)); }, [panelId, queue]);
   useEffect(() => {
     if (!current || current.platform !== 'youtube' || !playerMount.current) return;
     let disposed = false;
@@ -75,20 +81,15 @@ export default function VideoPanel({ panelId, playback }) {
           onStateChange: ev => {
             if (ev.data === YT.PlayerState.ENDED) {
               localStorage.removeItem(`video-time-${panelId}-${current.id}`);
-              setQueue(prev => {
-                const pos = prev.findIndex((entry, i) => i === index && entry.platform === 'youtube' && entry.id === current.id);
-                if (pos < 0) return prev;
-                const next = prev.filter((_, i) => i !== pos);
-                setIndex(Math.min(pos, Math.max(0, next.length - 1)));
-                return next;
-              });
+              if (!disposed && currentRef.current?.key === current.key) removeKey(current.key);
+
             }
           }
         }
       });
     }).catch(() => { if (!disposed) setError('Unable to load YouTube player.'); });
     return () => { disposed = true; clearInterval(ticker); try { player.current?.destroy(); } catch { /* noop */ } player.current = null; if (playerMount.current?.contains(node)) playerMount.current.replaceChildren(); };
-  }, [currentKey, panelId, index]);
+  }, [currentKey, panelId]);
 
   useEffect(() => {
     if (!current || !['twitch', 'twitch-vod'].includes(current.platform) || !twitchMount.current) return;
@@ -135,13 +136,17 @@ export default function VideoPanel({ panelId, playback }) {
     const parsed = parseVideoUrl(input);
     if (!parsed) { setError('Paste a supported YouTube or Twitch video/channel URL.'); return; }
     setError('');
-    setQueue(prev => [...prev, parsed]);
+    setQueue(prev => [...prev, keyed(parsed)]);
     setInput('');
   }
-  function remove(i) {
-    setQueue(prev => prev.filter((_, j) => j !== i));
-    setIndex(prev => i < prev ? prev - 1 : i === prev ? Math.min(prev, Math.max(0, queue.length - 2)) : prev);
+  function removeKey(key) {
+    const prev=queueRef.current; const pos=prev.findIndex(e=>e.key===key); if(pos<0)return;
+    const next=prev.filter(e=>e.key!==key); queueRef.current=next;
+    if(currentRef.current?.key===key) {setSelected(next[Math.min(pos,next.length-1)]?.key || null); currentRef.current=null;}
+    setQueue(next);
   }
+  function remove(i) { if(queue[i]) removeKey(queue[i].key); }
+  function move(a,b) { setSelected(current?.key || null); setQueue(prev=>reorder(prev,a,b)); }
   return <section className="video-panel" aria-label={`Video panel ${panelId}`}>
     <div className="video-stage">
       {current?.platform === 'youtube' && <div className="youtube-mount" ref={playerMount} />}
@@ -156,7 +161,7 @@ export default function VideoPanel({ panelId, playback }) {
         <button disabled={!current} onClick={() => remove(index)}>Skip</button>
       </div>
       {error && <div className="panel-error" role="alert">{error}</div>}
-      {playlistOpen && <div className="queue-list">{queue.length === 0 ? <p>Queue is empty</p> : queue.map((item, i) => <div key={`${item.url}-${i}`} className={i === index ? 'queue-item active' : 'queue-item'}><button className="queue-select" title={item.url} onClick={() => setIndex(i)}>{i + 1}. {item.platform === 'youtube' ? 'YouTube' : 'Twitch'} · {item.id}</button><button aria-label={`Remove ${item.id}`} onClick={() => remove(i)}>×</button></div>)}</div>}
+      {playlistOpen && <QueueList queue={queue} index={index} select={i=>setSelected(queue[i].key)} remove={remove} move={move}/> }
     </div>
   </section>;
 }
