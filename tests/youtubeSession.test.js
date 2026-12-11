@@ -50,3 +50,22 @@ test('page close saves valid playback, initializing or paused-before-start playe
   const {session,player,event,storage,key}=setup();storage.setItem(key(a),'200');session.attach(player,a,false);event(5);event(2,0);session.save();assert.equal(storage.getItem(key(a)),'200');
   event(1,201);player.time=240;session.dispose();assert.equal(storage.getItem(key(a)),'240');
 });
+test('Play Ready starts cued entries, but not playing or deliberately paused entries',()=>{
+  const {session,player,event,calls}=setup();session.attach(player,a,false);
+  assert.equal(session.isReady(),false);assert.equal(session.command('ready'),false);
+  event(5);assert.equal(session.isReady(),true);assert.equal(session.command('ready'),true);
+  event(1,10);assert.equal(session.isReady(),false);assert.equal(session.command('ready'),false);
+  event(2,20);assert.equal(session.command('ready'),false);assert.equal(session.command('play'),true);
+  assert.equal(calls.filter(c=>c[0]==='play').length,2);
+});
+test('Pause All leaves an unplayed cue ready; each replacement must become ready independently',()=>{
+  const {session,player,event,calls}=setup();session.attach(player,a,false);event(5);
+  assert.equal(session.command('pause'),true);assert.equal(calls.some(c=>c[0]==='pause'),false);
+  assert.equal(session.isReady(),true);event(1,20);event(0,30);session.cue(b);
+  assert.equal(session.command('ready'),false);event(5);assert.equal(session.isReady(),true);
+});
+test('buffering or unexpected recuing does not mark a previously played video ready',()=>{
+  const {session,player,event}=setup();session.attach(player,a,false);event(5);event(3);
+  assert.equal(session.isReady(),false);assert.equal(session.command('ready'),false);
+  event(1,10);event(5);assert.equal(session.isReady(),false);assert.equal(session.command('ready'),false);
+});

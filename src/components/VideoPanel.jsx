@@ -41,7 +41,7 @@ function getTwitchApi() {
   return twitchApi;
 }
 
-export default function VideoPanel({ panelId, playback, globalCount, claimGlobal }) {
+export default function VideoPanel({ panelId, playback, globalCount, claimGlobal, reportReady }) {
   const [queue, setQueue] = useState(() => {
     try { return (JSON.parse(localStorage.getItem(`playlist-${panelId}`)) || []).map(normalizeEntry).filter(Boolean); }
     catch { return []; }
@@ -58,6 +58,8 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
   const [retry, setRetry] = useState(0);
   const [playerStatus, setPlayerStatus] = useState('loading');
   const [playerError, setPlayerError] = useState('');
+  const [readyEntry, setReadyEntry] = useState(null);
+  const twitchUnstarted = useRef(false);
   const twitchReady = useRef(false);
   const twitchMount = useRef(null);
   const twitchPlayer = useRef(null);
@@ -80,11 +82,11 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     mount.replaceChildren(node);
     const session = createYoutubeSession({
       panelId, storage: localStorage,
-      onStatus: (status, message) => { setPlayerStatus(status); setPlayerError(message); },
+      onStatus: (status, message, key, ready) => { setPlayerStatus(status); setPlayerError(message); setReadyEntry(ready ? key : null); },
       onEnded: key => { if (currentRef.current?.key === key) removeKey(key); }
     });
     youtubeSession.current = session;
-    setPlayerStatus('loading'); setPlayerError('');
+    setPlayerStatus('loading'); setPlayerError(''); setReadyEntry(null);
     session.deadline('YouTube player did not initialize. Retry this panel.');
     const save = () => session.save();
     window.addEventListener('pagehide', save);
@@ -95,16 +97,8 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
       if (entry?.platform !== 'youtube') return;
       instance = new YT.Player(node, {
         width: '100%', height: '100%', videoId: entry.id,
-        playerVars: {
-          autoplay: 0,
-          rel: 0,
-          playsinline: 1,
-          origin: window.location.origin,
-          start: Math.floor(restoreProgress(
-          localStorage, panelId, entry,
-         entry.key === initialKey.current
-  ))
-},
+        playerVars: { autoplay: 0, rel: 0, playsinline: 1, origin: window.location.origin,
+          start: Math.floor(restoreProgress(localStorage, panelId, entry, entry.key === initialKey.current)) },
         events: {
           onReady: ev => {
             if (disposed || ev.target !== instance) return;
@@ -141,6 +135,8 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     const node = document.createElement('div');
     mount.replaceChildren(node);
     twitchReady.current = false;
+    twitchUnstarted.current = false;
+    setReadyEntry(null);
     getTwitchApi().then(Twitch => {
       if (disposed) return;
       const options = { width: '100%', height: '100%', autoplay: false, parent: [window.location.hostname] };
@@ -151,6 +147,13 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
       instance.addEventListener(Twitch.Player.READY, () => {
         if (disposed) return;
         twitchReady.current = true;
+        twitchUnstarted.current = true;
+        setReadyEntry(current.key);
+      });
+      instance.addEventListener(Twitch.Player.PLAY, () => {
+        if (disposed) return;
+        twitchUnstarted.current = false;
+        setReadyEntry(null);
       });
     }).catch(() => { if (!disposed) setError('Unable to load Twitch player.'); });
     return () => {
@@ -158,21 +161,34 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
       try { twitchPlayer.current?.pause(); } catch { /* noop */ }
       twitchPlayer.current = null;
       twitchReady.current = false;
+      twitchUnstarted.current = false;
       mount.replaceChildren();
     };
   }, [currentKey]);
+
+  // Report only the ready state for this exact active entry; clear on unmount.
+  useEffect(() => {
+    reportReady(panelId, readyEntry === currentKey && currentKey ? currentKey : null);
+    return () => reportReady(panelId, null);
+  }, [panelId, readyEntry, currentKey, reportReady]);
 
   const lastCommand = useRef(playback.sequence);
   useEffect(() => {
     if (lastCommand.current === playback.sequence) return;
     lastCommand.current = playback.sequence;
-    if (youtubeSession.current?.entryKey === currentRef.current?.key) {
-      youtubeSession.current?.command(playback.paused ? 'pause' : 'play');
+    const { action, targets } = playback;
+    const entry = currentRef.current;
+    if (!entry || (action === 'ready' && targets?.[panelId] !== entry.key)) return;
+    if (entry.platform === 'youtube' && youtubeSession.current?.entryKey === entry.key) {
+      youtubeSession.current.command(action);
+      return;
     }
     try {
       if (!twitchReady.current) return;
-      if (playback.paused) twitchPlayer.current?.pause();
-      else twitchPlayer.current?.play();
+      if (action === 'ready' && !twitchUnstarted.current) return;
+      if (action === 'pause') {
+        if (!twitchUnstarted.current) twitchPlayer.current?.pause();
+      } else twitchPlayer.current?.play();
     } catch { /* player may not be ready or playback blocked */ }
   }, [playback]);
 
