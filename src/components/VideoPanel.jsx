@@ -6,9 +6,13 @@ import { createYoutubeSession, restoreProgress } from '../youtubeSession.js';
 import { observePlaybackVisibility } from '../playbackVisibility.js';
 import { useVideoMetadata } from '../useVideoMetadata.js';
 import { metadataClient } from '../metadataClient.js';
+import { providerEnabled, readConsent } from '../consent.js';
+import { youtubeEmbedUrl } from '../youtubeEmbed.js';
+const allowedNow = platform => providerEnabled(readConsent(localStorage), platform);
 
 let youtubeApi;
 function getYoutubeApi() {
+  if (!allowedNow('youtube')) return Promise.reject(new Error('YouTube disabled'));
   if (window.YT?.Player) return Promise.resolve(window.YT);
   if (youtubeApi) return youtubeApi;
   youtubeApi = new Promise((resolve, reject) => {
@@ -33,6 +37,7 @@ function getYoutubeApi() {
 
 let twitchApi;
 function getTwitchApi() {
+  if (!allowedNow('twitch')) return Promise.reject(new Error('Twitch disabled'));
   if (twitchApi) return twitchApi;
   twitchApi = new Promise((resolve, reject) => {
     if (window.Twitch?.Player) return resolve(window.Twitch);
@@ -45,7 +50,7 @@ function getTwitchApi() {
   return twitchApi;
 }
 
-export default function VideoPanel({ panelId, playback, globalCount, claimGlobal, reportReady, openControls, controlsTarget }) {
+export default function VideoPanel({ panelId, playback, globalCount, claimGlobal, reportReady, openControls, controlsTarget, choices, onPrivacy }) {
   const [queue, setQueue] = useState(() => {
     try { return (JSON.parse(localStorage.getItem(`playlist-${panelId}`)) || []).map(normalizeEntry).filter(Boolean); }
     catch { return []; }
@@ -96,14 +101,16 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
   const initialKey = useRef(current?.key);
   const claimGlobalRef = useRef(claimGlobal); claimGlobalRef.current = claimGlobal;
   const isYoutubeEntry = current?.platform === 'youtube';
-  const metadata = useVideoMetadata(isYoutubeEntry ? current.id : null, currentKey, retry, 2);
-  const isYoutube = isYoutubeEntry && metadata?.eligibility === 'eligible';
+  const enabled = providerEnabled(choices, current?.platform);
+  const isTwitch = enabled && ['twitch', 'twitch-vod'].includes(current?.platform);
+  const metadata = useVideoMetadata(enabled && isYoutubeEntry ? current.id : null, currentKey, retry, 2);
+  const isYoutube = enabled && isYoutubeEntry && metadata?.eligibility === 'eligible';
   const approvedRef = useRef(null); approvedRef.current = isYoutube ? current : null;
   // Warm the next likely entry; no embedding is performed by this lookup.
   useEffect(() => {
     const upcoming = queue[index + 1] || (index > 0 ? queue[index - 1] : null);
-    if (upcoming?.platform === 'youtube') void metadataClient.get(upcoming.id, 1);
-  }, [queue, index]);
+    if (choices.youtube && upcoming?.platform === 'youtube') void metadataClient.get(upcoming.id, 1);
+  }, [queue, index, choices.youtube]);
   const queueRef=useRef(queue); queueRef.current=queue;
   const claimed=useRef(false);
   useEffect(()=>{ if(current){claimed.current=false;return;} if(globalCount && !claimed.current){const next=claimGlobal();if(next){claimed.current=true;setQueue([next]);setSelected(next.key);}} },[currentKey,globalCount,claimGlobal]);
@@ -113,8 +120,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     if (!isYoutube || !playerMount.current) return;
     let disposed = false, instance, ticker;
     const mount = playerMount.current;
-    const node = document.createElement('div');
-    mount.replaceChildren(node);
+    mount.replaceChildren();
     const session = createYoutubeSession({
       panelId, storage: localStorage, canPlay,
       onStatus: (status, message, key, ready) => { setPlayerStatus(status); setPlayerError(message); setReadyEntry(ready ? key : null); },
@@ -127,13 +133,21 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     window.addEventListener('pagehide', save);
     document.addEventListener('visibilitychange', save);
     getYoutubeApi().then(YT => {
-      if (disposed) return;
+      if (disposed || !allowedNow('youtube')) return;
       const entry = approvedRef.current;
       if (!entry) return;
+      // Use the official privacy-enhanced embed URL and attach the IFrame API
+      // to the existing iframe (rather than relying on an undocumented host option).
+      const node = document.createElement('iframe');
+      node.title = 'YouTube video player';
+      node.width = '100%'; node.height = '100%';
+      node.style.border = '0';
+      node.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+      node.allowFullscreen = true;
+      node.src = youtubeEmbedUrl(entry.id, window.location.origin,
+        restoreProgress(localStorage, panelId, entry, entry.key === initialKey.current));
+      mount.replaceChildren(node);
       instance = new YT.Player(node, {
-        width: '100%', height: '100%', videoId: entry.id,
-        playerVars: { autoplay: 0, rel: 0, playsinline: 1, origin: window.location.origin,
-          start: Math.floor(restoreProgress(localStorage, panelId, entry, entry.key === initialKey.current)) },
         events: {
           onReady: ev => {
             if (disposed || ev.target !== instance) return;
@@ -164,7 +178,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
   }, [isYoutube, currentKey]);
 
   useEffect(() => {
-    if (!current || !['twitch', 'twitch-vod'].includes(current.platform) || !twitchMount.current) return;
+    if (!isTwitch || !twitchMount.current) return;
     let disposed = false, ticker;
     const mount = twitchMount.current;
     const node = document.createElement('div');
@@ -173,7 +187,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     twitchUnstarted.current = false;
     setReadyEntry(null);
     getTwitchApi().then(Twitch => {
-      if (disposed) return;
+      if (disposed || !allowedNow('twitch')) return;
       const options = { width: '100%', height: '100%', autoplay: false, parent: [window.location.hostname] };
       if (current.platform === 'twitch') options.channel = current.id;
       else options.video = `v${current.id}`;
@@ -205,13 +219,13 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
       twitchUnstarted.current = false;
       mount.replaceChildren();
     };
-  }, [currentKey]);
+  }, [currentKey, isTwitch]);
 
   // Report only the ready state for this exact active entry; clear on unmount.
   useEffect(() => {
-    reportReady(panelId, visible && (!isYoutubeEntry || isYoutube) && readyEntry === currentKey && currentKey ? currentKey : null);
+    reportReady(panelId, visible && enabled && (!isYoutubeEntry || isYoutube) && readyEntry === currentKey && currentKey ? currentKey : null);
     return () => reportReady(panelId, null);
-  }, [panelId, readyEntry, currentKey, reportReady, visible, isYoutubeEntry, isYoutube]);
+  }, [panelId, readyEntry, currentKey, reportReady, visible, isYoutubeEntry, isYoutube, enabled]);
 
   const lastCommand = useRef(playback.sequence);
   useEffect(() => {
@@ -219,7 +233,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     lastCommand.current = playback.sequence;
     const { action, targets } = playback;
     const entry = currentRef.current;
-    if (!entry || (action !== 'pause' && !canPlay()) || (action === 'ready' && targets?.[panelId] !== entry.key)) return;
+    if (!entry || !allowedNow(entry.platform) || (action !== 'pause' && !canPlay()) || (action === 'ready' && targets?.[panelId] !== entry.key)) return;
     if (entry.platform === 'youtube') {
       if (approvedRef.current?.key === entry.key && youtubeSession.current?.entryKey === entry.key) youtubeSession.current.command(action);
       return;
@@ -262,7 +276,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
   return <section className="video-panel" aria-label={`Video panel ${panelId}`}>
     <div className="video-stage" ref={stage}>
       {isYoutube && <div className="youtube-mount" ref={playerMount} />}
-      {isYoutubeEntry && !isYoutube && <div className="metadata-state" role="status">
+      {enabled && isYoutubeEntry && !isYoutube && <div className="metadata-state" role="status">
         <strong>{metadata ? 'Playback unavailable' : 'Checking video eligibility…'}</strong>
         <span>{metadata?.title || ''}</span>
         <span>{metadata?.eligibility === 'made_for_kids' ? 'This video is designated Made for Kids.' : metadata?.eligibility === 'embedding_disabled' ? 'Embedding is disabled for this video.' : metadata?.eligibility === 'unavailable' ? 'YouTube did not return this video.' : metadata ? 'Video eligibility could not be verified.' : 'The player will not load until verification succeeds.'}</span>
@@ -270,7 +284,12 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
         {metadata?.retryable && <button onClick={() => setRetry(n => n + 1)}>Retry check</button>}
         <button onClick={() => remove(index)}>Skip</button></div>
       </div>}
-      {['twitch', 'twitch-vod'].includes(current?.platform) && <div className="twitch-mount" ref={twitchMount} />}
+      {isTwitch && <div className="twitch-mount" ref={twitchMount} />}
+      {current && !enabled && <div className="metadata-state" role="status">
+        <strong>{isYoutubeEntry ? 'YouTube' : 'Twitch'} is disabled</strong>
+        <span>Enable this provider in Privacy Preferences to load its player{isYoutubeEntry ? ' and retrieve video metadata' : ''}.</span>
+        <div><button onClick={onPrivacy}>Privacy Preferences</button><button onClick={() => remove(index)}>Skip</button></div>
+      </div>}
       {!current && <div className="empty-state"><strong>TessaView</strong><button className="empty-add" onClick={()=>openControls(panelId)}>Add a video · Panel {panelId.slice(6)}</button></div>}
     </div>
     {isYoutube && playerError && <div className="player-recovery" role="alert"><span>{playerError}</span><button onClick={() => setRetry(n => n + 1)}>Retry</button><button onClick={() => remove(index)}>Skip</button></div>}
@@ -280,10 +299,10 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
         <button onClick={add}>Add</button>
         <button onClick={() => setPlaylistOpen(v => !v)} aria-expanded={playlistOpen}>Queue ({queue.length})</button>
         <button disabled={!current} onClick={() => remove(index)}>Skip</button>
-        {isYoutubeEntry && <button onClick={() => setRetry(n => n + 1)} title={`Reload this player only (${playerStatus})`}>Retry</button>}
+        {enabled && isYoutubeEntry && <button onClick={() => setRetry(n => n + 1)} title={`Reload this player only (${playerStatus})`}>Retry</button>}
       </div>
       {error && <div className="panel-error" role="alert">{error}</div>}
-      {playlistOpen && <QueueList queue={queue} index={index} select={i=>setSelected(queue[i].key)} remove={remove} move={move}/> }
+      {playlistOpen && <QueueList youtubeEnabled={choices.youtube} queue={queue} index={index} select={i=>setSelected(queue[i].key)} remove={remove} move={move}/> }
     </div>, controlsTarget)}
   </section>;
 }

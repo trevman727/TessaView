@@ -69,3 +69,20 @@ test('long-running entries recheck daily based on retrieval time, not render tim
 test('unverified responses do not retain titles', () => {
   assert.equal(normalizeMetadata(id, { ...item(id), madeForKids: null }).title, null);
 });
+test('disabled consent blocks metadata retrieval and cached titles', async () => {
+  let allowed = true, calls = 0;
+  const c = createMetadataClient({isAllowed:()=>allowed,batchDelay:0,requestInterval:0,fetchImpl:async()=>{calls++;return Response.json({videos:[item(id)]});}});
+  await c.get(id); assert.equal(calls,1); allowed=false;
+  assert.equal(c.peek(id),null); assert.equal((await c.get(id)).eligibility,'unverified'); assert.equal(calls,1);
+});
+test('withdrawal before a queued batch dispatch prevents network calls', async () => {
+  let allowed=true, calls=0, run;
+  const c=createMetadataClient({isAllowed:()=>allowed,schedule:fn=>{run=fn;},fetchImpl:async()=>{calls++;}});
+  const pending=c.get(id);allowed=false;run();assert.equal((await pending).eligibility,'unverified');assert.equal(calls,0);
+});
+test('stopping metadata client aborts active work, clears cache and rejects future work', async () => {
+  let signal, started;
+  const begin=new Promise(r=>{started=r;});
+  const c=createMetadataClient({batchDelay:0,requestInterval:0,fetchImpl:async(_,opts)=>{signal=opts.signal;started();return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}));}});
+  const pending=c.get(id);await begin;c.stop();assert.equal(signal.aborted,true);assert.equal((await pending).eligibility,'unverified');assert.equal(c.peek(id),null);assert.equal((await c.get(id)).eligibility,'unverified');
+});

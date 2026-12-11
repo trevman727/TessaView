@@ -18,7 +18,7 @@ const read = (key, fallback, legacyKey) => {
 };
 const equal = n => Array(n).fill(100/n);
 
-export default function App({onReset}) {
+export default function App({onReset, onPrivacy, choices}) {
   const [layout, setLayout] = useState(() => OPTIONS[read('tessaview-layout', '2×2', 'quadview-layout')] ? read('tessaview-layout', '2×2', 'quadview-layout') : '2×2');
   const [sizes, setSizes] = useState(() => read('tessaview-sizes', {}, 'quadview-sizes'));
   const [toolbarOpen, setToolbarOpen] = useState(false);
@@ -35,8 +35,9 @@ export default function App({onReset}) {
   const [globalQueue,setGlobalQueue] = useState(()=>read('tessaview-global-queue',[]).map(normalizeEntry).filter(Boolean));
   const globalRef=useRef(globalQueue);
   useEffect(() => {
+    if (!choices.youtube) return;
     for (const entry of globalQueue.slice(0, 9)) if (entry.platform === 'youtube') void metadataClient.get(entry.id, 1);
-  }, [globalQueue]);
+  }, [globalQueue, choices.youtube]);
   const [globalOpen,setGlobalOpen]=useState(false);
   const [panelOpen,setPanelOpen]=useState(null);
   const [drawerTarget,setDrawerTarget]=useState(null);
@@ -141,19 +142,20 @@ export default function App({onReset}) {
         <button onClick={() => setSizes(prev => ({ ...prev, [layout]: {} }))}>Equalize</button>
         <a className="policy-link" href="?policy=privacy" target="_blank" rel="noopener">Privacy</a>
         <a className="policy-link" href="?policy=terms" target="_blank" rel="noopener">Terms</a>
+        <button onClick={onPrivacy}>Privacy Preferences</button>
         <button onClick={onReset}>Clear TessaView Data</button>
         <button onClick={hideToolbar} title="Restore with H when the page has focus, or right-click any grid divider">Hide HUD (H)</button>
         <button onClick={() => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.(); else document.exitFullscreen?.(); }}>Fullscreen</button>
       </div>}
     </header>}
-    {!toolbarHidden && toolbarOpen && globalOpen && <aside className="global-queue"><div className="global-queue-heading"><strong>Global Queue ({globalQueue.length})</strong><button onClick={()=>setGlobalOpen(false)}>Close</button></div><textarea value={bulk} onChange={e=>setBulk(e.target.value)} placeholder="Paste video links, one per line" rows={4}/><button onClick={addGlobal}>Add links</button>{bulkError && <div className="panel-error">{bulkError}</div>}<QueueList queue={globalQueue} remove={i=>updateGlobal(globalRef.current.filter((_,j)=>i!==j))} move={(a,b)=>updateGlobal(reorder(globalRef.current,a,b))}/></aside>}
+    {!toolbarHidden && toolbarOpen && globalOpen && <aside className="global-queue"><div className="global-queue-heading"><strong>Global Queue ({globalQueue.length})</strong><button onClick={()=>setGlobalOpen(false)}>Close</button></div><textarea value={bulk} onChange={e=>setBulk(e.target.value)} placeholder="Paste video links, one per line" rows={4}/><button onClick={addGlobal}>Add links</button>{bulkError && <div className="panel-error">{bulkError}</div>}<QueueList youtubeEnabled={choices.youtube} queue={globalQueue} remove={i=>updateGlobal(globalRef.current.filter((_,j)=>i!==j))} move={(a,b)=>updateGlobal(reorder(globalRef.current,a,b))}/></aside>}
     <aside className="panel-drawer" hidden={toolbarHidden || !toolbarOpen || !panelOpen}>
       <div className="global-queue-heading"><strong>{panelOpen ? `Panel ${panelOpen.slice(6)}` : 'Panel controls'}</strong><button onClick={()=>setPanelOpen(null)}>Close</button></div>
       <div ref={setDrawerTarget}/>
     </aside>
     <div className="grid-viewport" ref={viewport} tabIndex={-1} aria-label="Video grid" style={{outline: 'none'}}>
     <div key="video-grid" className="video-grid" ref={grid} style={{ width:pixelTotal(colPixels), height:pixelTotal(rowPixels), gap:GAP, gridTemplateColumns:colPixels.map(n=>`${n}px`).join(' '), gridTemplateRows:rowPixels.map(n=>`${n}px`).join(' ') }}>
-      {Array.from({length: rows*cols}, (_,i) => <VideoPanel key={`panel-${i+1}`} panelId={`panel-${i+1}`} playback={playback} globalCount={globalQueue.length} claimGlobal={claimGlobal} reportReady={reportReady} openControls={openPanel} controlsTarget={panelOpen === `panel-${i+1}` && toolbarOpen && !toolbarHidden ? drawerTarget : null} />)}
+      {Array.from({length: rows*cols}, (_,i) => <VideoPanel choices={choices} onPrivacy={onPrivacy} key={`panel-${i+1}`} panelId={`panel-${i+1}`} playback={playback} globalCount={globalQueue.length} claimGlobal={claimGlobal} reportReady={reportReady} openControls={openPanel} controlsTarget={panelOpen === `panel-${i+1}` && toolbarOpen && !toolbarHidden ? drawerTarget : null} />)}
       {Array.from({length: cols-1}, (_,i) => <div key={`col-${i}`} className="resize-handle vertical" role="separator" aria-label={`Resize column ${i+1}`} onPointerDown={e => beginDrag(e,'cols',i)} onContextMenu={showToolbarFromDivider} style={{left: dividerPosition(colPixels,i)}} />)}
       {Array.from({length: rows-1}, (_,i) => <div key={`row-${i}`} className="resize-handle horizontal" role="separator" aria-label={`Resize row ${i+1}`} onPointerDown={e => beginDrag(e,'rows',i)} onContextMenu={showToolbarFromDivider} style={{top: dividerPosition(rowPixels,i)}} />)}
     </div>
