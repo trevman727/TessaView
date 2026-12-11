@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import VideoPanel from './components/VideoPanel';
 import './App.css';
+import { fitTracks, dividerPosition, dragTracks, GAP, MIN_WIDTH, MIN_HEIGHT } from './gridSizing.js';
 import QueueList from './components/QueueList';
 import { normalizeEntry, parseVideoUrl, keyed, reorder } from './video';
 
@@ -33,6 +34,10 @@ export default function App() {
   const [globalQueue,setGlobalQueue] = useState(()=>read('tessaview-global-queue',[]).map(normalizeEntry).filter(Boolean));
   const globalRef=useRef(globalQueue);
   const [globalOpen,setGlobalOpen]=useState(false);
+  const [panelOpen,setPanelOpen]=useState(null);
+  const [drawerTarget,setDrawerTarget]=useState(null);
+  const viewport = useRef(null);
+  const [viewportSize,setViewportSize]=useState({width:0,height:0});
   const [bulk,setBulk]=useState('');
   const [bulkError,setBulkError]=useState('');
   function updateGlobal(next) { globalRef.current=next; localStorage.setItem('tessaview-global-queue',JSON.stringify(next)); setGlobalQueue(next); }
@@ -48,9 +53,13 @@ export default function App() {
     // inherit a prior click, even if it lands in the same panel.
     setPlayback(prev => ({ action, sequence: prev.sequence + 1, targets: action === 'ready' ? readyTargets : undefined }));
   }
-  function toggleToolbar() { if (toolbarOpen) setGlobalOpen(false); setToolbarOpen(!toolbarOpen); }
+  function toggleToolbar() { if (toolbarOpen) { setGlobalOpen(false); setPanelOpen(null); } setToolbarOpen(!toolbarOpen); }
+  function openPanel(id) { setToolbarHidden(false); setToolbarOpen(true); setGlobalOpen(false); setPanelOpen(id); }
   const hideToolbar = useCallback(() => {
+    // Move focus to the persistent grid before removing the focused toolbar.
+    viewport.current?.focus({ preventScroll: true });
     setGlobalOpen(false);
+    setPanelOpen(null);
     setToolbarOpen(false);
     setToolbarHidden(true);
   }, []);
@@ -68,27 +77,38 @@ export default function App() {
       e.preventDefault();
       if (toolbarHidden) showToolbar(); else hideToolbar();
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [toolbarHidden, hideToolbar, showToolbar]);
   function showToolbarFromDivider(e) {
     if (!toolbarHidden) return;
     e.preventDefault();
+    viewport.current?.focus({ preventScroll: true });
     showToolbar();
   }
   const config = sizes[layout] || {};
   const widths = config.cols?.length === cols ? config.cols : equal(cols);
   const heights = config.rows?.length === rows ? config.rows : equal(rows);
+  const colPixels = fitTracks(widths, viewportSize.width, MIN_WIDTH);
+  const rowPixels = fitTracks(heights, viewportSize.height, MIN_HEIGHT);
+  const pixelTotal = tracks => tracks.reduce((a,b)=>a+b,0) + GAP*(tracks.length-1);
+  useEffect(() => {
+    const el = viewport.current;
+    const measure = () => { const width=el.clientWidth, height=el.clientHeight; setViewportSize(old=>old.width===width && old.height===height ? old : {width,height}); };
+    measure();
+    const observer = new ResizeObserver(measure); observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => { if (panelOpen && Number(panelOpen.slice(6)) > rows*cols) setPanelOpen(null); }, [rows,cols,panelOpen]);
   useEffect(() => localStorage.setItem('tessaview-layout', JSON.stringify(layout)), [layout]);
   useEffect(() => localStorage.setItem('tessaview-sizes', JSON.stringify(sizes)), [sizes]);
   useEffect(() => {
     function move(e) {
       if (!drag.current || !grid.current) return;
-      const { axis, index, start, original, length } = drag.current;
-      const delta = (axis === 'cols' ? e.clientX - start : e.clientY - start) / length * 100;
-      const a = original[index] + delta, b = original[index+1] - delta;
-      if (a < 8 || b < 8) return;
-      setSizes(prev => ({ ...prev, [layout]: { ...prev[layout], [axis]: original.map((v,i) => i === index ? a : i === index+1 ? b : v) } }));
+      const { axis, index, start, original } = drag.current;
+      const delta = axis === 'cols' ? e.clientX - start : e.clientY - start;
+      const next = dragTracks(original, index, delta, axis === 'cols' ? MIN_WIDTH : MIN_HEIGHT);
+      setSizes(prev => ({ ...prev, [layout]: { ...prev[layout], [axis]: next } }));
     }
     function up() { drag.current = null; document.body.classList.remove('dragging'); }
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
@@ -97,8 +117,9 @@ export default function App() {
   function beginDrag(e, axis, index) {
     if (e.button !== 0) return;
     e.preventDefault();
-    const rect = grid.current.getBoundingClientRect();
-    drag.current = { axis, index, start: axis === 'cols' ? e.clientX : e.clientY, original: [...(axis === 'cols' ? widths : heights)], length: axis === 'cols' ? rect.width : rect.height };
+    // preventDefault cancels native focus transfer, so focus the host explicitly.
+    viewport.current?.focus({ preventScroll: true });
+    drag.current = { axis, index, start: axis === 'cols' ? e.clientX : e.clientY, original: [...(axis === 'cols' ? colPixels : rowPixels)] };
     document.body.classList.add('dragging');
     e.currentTarget.setPointerCapture?.(e.pointerId);
   }
@@ -111,17 +132,24 @@ export default function App() {
         <button onClick={() => sendPlayback('play')}>▶ Play All</button>
         <button onClick={() => sendPlayback('pause')}>⏸ Pause All</button>
         <button className="play-ready" disabled={!readyCount} onClick={() => sendPlayback('ready')} title="Start only cued videos that have not played yet">▶ Play Ready ({readyCount})</button>
-        <button onClick={()=>setGlobalOpen(v=>!v)} aria-expanded={globalOpen}>Global Queue ({globalQueue.length})</button>
+        <label>Panel <select aria-label="Individual panel controls" value={panelOpen || ''} onChange={e=>{ if(e.target.value) openPanel(e.target.value); else setPanelOpen(null); }}><option value="">Choose panel</option>{Array.from({length:rows*cols},(_,i)=><option key={i} value={`panel-${i+1}`}>Panel {i+1}</option>)}</select></label>
+        <button onClick={()=>{setPanelOpen(null);setGlobalOpen(v=>!v);}} aria-expanded={globalOpen}>Global Queue ({globalQueue.length})</button>
         <button onClick={() => setSizes(prev => ({ ...prev, [layout]: {} }))}>Equalize</button>
         <button onClick={hideToolbar} title="Restore with H when the page has focus, or right-click any grid divider">Hide HUD (H)</button>
         <button onClick={() => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.(); else document.exitFullscreen?.(); }}>Fullscreen</button>
       </div>}
     </header>}
     {!toolbarHidden && toolbarOpen && globalOpen && <aside className="global-queue"><div className="global-queue-heading"><strong>Global Queue ({globalQueue.length})</strong><button onClick={()=>setGlobalOpen(false)}>Close</button></div><textarea value={bulk} onChange={e=>setBulk(e.target.value)} placeholder="Paste video links, one per line" rows={4}/><button onClick={addGlobal}>Add links</button>{bulkError && <div className="panel-error">{bulkError}</div>}<QueueList queue={globalQueue} remove={i=>updateGlobal(globalRef.current.filter((_,j)=>i!==j))} move={(a,b)=>updateGlobal(reorder(globalRef.current,a,b))}/></aside>}
-    <div key="video-grid" className="video-grid" ref={grid} style={{ gridTemplateColumns: widths.map(n => `${n}fr`).join(' '), gridTemplateRows: heights.map(n => `${n}fr`).join(' ') }}>
-      {Array.from({length: rows*cols}, (_,i) => <VideoPanel key={`panel-${i+1}`} panelId={`panel-${i+1}`} playback={playback} globalCount={globalQueue.length} claimGlobal={claimGlobal} reportReady={reportReady} />)}
-      {Array.from({length: cols-1}, (_,i) => <div key={`col-${i}`} className="resize-handle vertical" role="separator" aria-label={`Resize column ${i+1}`} onPointerDown={e => beginDrag(e,'cols',i)} onContextMenu={showToolbarFromDivider} style={{left: `${widths.slice(0,i+1).reduce((a,b)=>a+b,0)}%`}} />)}
-      {Array.from({length: rows-1}, (_,i) => <div key={`row-${i}`} className="resize-handle horizontal" role="separator" aria-label={`Resize row ${i+1}`} onPointerDown={e => beginDrag(e,'rows',i)} onContextMenu={showToolbarFromDivider} style={{top: `${heights.slice(0,i+1).reduce((a,b)=>a+b,0)}%`}} />)}
+    <aside className="panel-drawer" hidden={toolbarHidden || !toolbarOpen || !panelOpen}>
+      <div className="global-queue-heading"><strong>{panelOpen ? `Panel ${panelOpen.slice(6)}` : 'Panel controls'}</strong><button onClick={()=>setPanelOpen(null)}>Close</button></div>
+      <div ref={setDrawerTarget}/>
+    </aside>
+    <div className="grid-viewport" ref={viewport} tabIndex={-1} aria-label="Video grid" style={{outline: 'none'}}>
+    <div key="video-grid" className="video-grid" ref={grid} style={{ width:pixelTotal(colPixels), height:pixelTotal(rowPixels), gap:GAP, gridTemplateColumns:colPixels.map(n=>`${n}px`).join(' '), gridTemplateRows:rowPixels.map(n=>`${n}px`).join(' ') }}>
+      {Array.from({length: rows*cols}, (_,i) => <VideoPanel key={`panel-${i+1}`} panelId={`panel-${i+1}`} playback={playback} globalCount={globalQueue.length} claimGlobal={claimGlobal} reportReady={reportReady} openControls={openPanel} controlsTarget={panelOpen === `panel-${i+1}` && toolbarOpen && !toolbarHidden ? drawerTarget : null} />)}
+      {Array.from({length: cols-1}, (_,i) => <div key={`col-${i}`} className="resize-handle vertical" role="separator" aria-label={`Resize column ${i+1}`} onPointerDown={e => beginDrag(e,'cols',i)} onContextMenu={showToolbarFromDivider} style={{left: dividerPosition(colPixels,i)}} />)}
+      {Array.from({length: rows-1}, (_,i) => <div key={`row-${i}`} className="resize-handle horizontal" role="separator" aria-label={`Resize row ${i+1}`} onPointerDown={e => beginDrag(e,'rows',i)} onContextMenu={showToolbarFromDivider} style={{top: dividerPosition(rowPixels,i)}} />)}
+    </div>
     </div>
   </main>;
 }

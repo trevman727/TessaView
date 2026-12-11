@@ -17,3 +17,17 @@
 .global-queue{position:relative;flex:0 0 auto;align-self:center;width:min(100%,760px);max-height:36dvh;overflow:auto;background:#151922;border:1px solid #434a56;border-radius:0 0 8px 8px;padding:10px;display:flex;flex-direction:column;gap:8px}
 .global-queue>*{flex-shrink:0}
 .global-queue .queue-list{max-height:180px}
+
+/* Individual controls are portaled into a real drawer, outside all embeds. */
+.panel-drawer{position:relative;flex:0 0 auto;align-self:center;width:min(100%,760px);max-height:36dvh;overflow:auto;background:#151922;border:1px solid #434a56;border-radius:0 0 8px 8px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.panel-drawer[hidden]{display:none}
+.panel-controls{position:static;transform:none;opacity:1;pointer-events:auto;transition:none;max-height:none;overflow:visible;padding:0;background:none}
+.panel-input-row{flex-wrap:wrap}
+.panel-input-row input{flex:1 1 180px}
+.empty-add{background:#292f3b;color:#f5f5f5;border:1px solid #434a56;border-radius:5px;padding:8px 12px}
+/* Four-pixel gutters contain the handles, not the video surfaces. */
+.grid-viewport{flex:1 1 0;min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#596273 #101319}
+.video-grid{flex:none;overflow:visible;min-width:0;min-height:0}
+.video-panel{border:0}
+.resize-handle.vertical{width:4px}
+.resize-handle.horizontal{height:4px}

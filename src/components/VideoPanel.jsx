@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { normalizeEntry, parseVideoUrl, keyed, reorder } from '../video';
 import QueueList from './QueueList';
 import { createYoutubeSession, restoreProgress } from '../youtubeSession.js';
@@ -41,7 +42,7 @@ function getTwitchApi() {
   return twitchApi;
 }
 
-export default function VideoPanel({ panelId, playback, globalCount, claimGlobal, reportReady }) {
+export default function VideoPanel({ panelId, playback, globalCount, claimGlobal, reportReady, openControls, controlsTarget }) {
   const [queue, setQueue] = useState(() => {
     try { return (JSON.parse(localStorage.getItem(`playlist-${panelId}`)) || []).map(normalizeEntry).filter(Boolean); }
     catch { return []; }
@@ -222,10 +223,10 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     <div className="video-stage">
       {current?.platform === 'youtube' && <div className="youtube-mount" ref={playerMount} />}
       {['twitch', 'twitch-vod'].includes(current?.platform) && <div className="twitch-mount" ref={twitchMount} />}
-      {!current && <div className="empty-state"><strong>TessaView</strong><span>Paste a YouTube or Twitch URL to begin</span></div>}
+      {!current && <div className="empty-state"><strong>TessaView</strong><button className="empty-add" onClick={()=>openControls(panelId)}>Add a video · Panel {panelId.slice(6)}</button></div>}
     </div>
     {isYoutube && playerError && <div className="player-recovery" role="alert"><span>{playerError}</span><button onClick={() => setRetry(n => n + 1)}>Retry</button><button onClick={() => remove(index)}>Skip</button></div>}
-    <div className="panel-controls">
+    {controlsTarget && createPortal(<div className="panel-controls">
       <div className="panel-input-row">
         <input aria-label={`Video URL for ${panelId}`} placeholder="YouTube or Twitch URL" value={input} onChange={e => { setInput(e.target.value); setError(''); }} onKeyDown={e => { if (e.key === 'Enter') add(); }} />
         <button onClick={add}>Add</button>
@@ -235,6 +236,6 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
       </div>
       {error && <div className="panel-error" role="alert">{error}</div>}
       {playlistOpen && <QueueList queue={queue} index={index} select={i=>setSelected(queue[i].key)} remove={remove} move={move}/> }
-    </div>
+    </div>, controlsTarget)}
   </section>;
 }
