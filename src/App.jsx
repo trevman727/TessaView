@@ -20,7 +20,7 @@ export default function App() {
   const [layout, setLayout] = useState(() => OPTIONS[read('tessaview-layout', '2×2', 'quadview-layout')] ? read('tessaview-layout', '2×2', 'quadview-layout') : '2×2');
   const [sizes, setSizes] = useState(() => read('tessaview-sizes', {}, 'quadview-sizes'));
   const [toolbarOpen, setToolbarOpen] = useState(false);
-  const [playback, setPlayback] = useState({ paused: false, sequence: 0 });
+  const [playback, setPlayback] = useState({ paused: true, sequence: 0 });
   const [globalQueue,setGlobalQueue] = useState(()=>read('tessaview-global-queue',[]).map(normalizeEntry).filter(Boolean));
   const globalRef=useRef(globalQueue);
   const [globalOpen,setGlobalOpen]=useState(false);
@@ -61,7 +61,7 @@ export default function App() {
     <div className="global-toolbar-zone">
     <div className="global-controls">
       <button className="toolbar-toggle" onClick={() => setToolbarOpen(v => !v)} aria-expanded={toolbarOpen} title="Show or hide layout controls">▦</button>
-      {toolbarOpen && <div className="toolbar-content"><span className="brand">TessaView</span><label>Layout <select value={layout} onChange={e => setLayout(e.target.value)}>{Object.keys(OPTIONS).map(k => <option key={k}>{k}</option>)}</select></label><button onClick={() => setPlayback(prev => ({ paused: !prev.paused, sequence: prev.sequence + 1 }))} aria-label={playback.paused ? "Play all videos" : "Pause all videos"} title={playback.paused ? "Play all videos" : "Pause all videos"}>{playback.paused ? "▶ Play All" : "⏸ Pause All"}</button><button onClick={()=>setGlobalOpen(v=>!v)}>Global Queue ({globalQueue.length})</button><button onClick={() => setSizes(prev => ({ ...prev, [layout]: {} }))}>Equalize</button><button onClick={() => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.(); else document.exitFullscreen?.(); }}>Fullscreen</button></div>}
+      {toolbarOpen && <div className="toolbar-content"><span className="brand">TessaView</span><label>Layout <select value={layout} onChange={e => setLayout(e.target.value)}>{Object.keys(OPTIONS).map(k => <option key={k}>{k}</option>)}</select></label><button onClick={() => setPlayback(prev => ({ paused: false, sequence: prev.sequence + 1 }))}>▶ Play All</button><button onClick={() => setPlayback(prev => ({ paused: true, sequence: prev.sequence + 1 }))}>⏸ Pause All</button><button onClick={()=>setGlobalOpen(v=>!v)}>Global Queue ({globalQueue.length})</button><button onClick={() => setSizes(prev => ({ ...prev, [layout]: {} }))}>Equalize</button><button onClick={() => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.(); else document.exitFullscreen?.(); }}>Fullscreen</button></div>}
     </div>
     </div>
     {globalOpen && <aside className="global-queue"><div className="global-queue-heading"><strong>Global Queue ({globalQueue.length})</strong><button onClick={()=>setGlobalOpen(false)}>Close</button></div><textarea value={bulk} onChange={e=>setBulk(e.target.value)} placeholder="Paste video links, one per line" rows={5}/><button onClick={addGlobal}>Add links</button>{bulkError && <div className="panel-error">{bulkError}</div>}<QueueList queue={globalQueue} remove={i=>updateGlobal(globalRef.current.filter((_,j)=>i!==j))} move={(a,b)=>updateGlobal(reorder(globalRef.current,a,b))}/></aside>}

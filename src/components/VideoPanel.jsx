@@ -1,22 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import { normalizeEntry, parseVideoUrl, keyed, reorder } from '../video';
 import QueueList from './QueueList';
+import { createYoutubeSession, restoreProgress } from '../youtubeSession.js';
 
 let youtubeApi;
 function getYoutubeApi() {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
   if (youtubeApi) return youtubeApi;
   youtubeApi = new Promise((resolve, reject) => {
-    if (window.YT?.Player) return resolve(window.YT);
+    let script = document.querySelector('script[data-tessaview-youtube]');
     const old = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => { old?.(); resolve(window.YT); };
-    if (!document.querySelector('script[data-tessaview-youtube]')) {
-      const script = document.createElement('script');
+    let timeout;
+    function cleanup() { clearTimeout(timeout); if (window.onYouTubeIframeAPIReady === ready) window.onYouTubeIframeAPIReady = old; script?.removeEventListener('error', failed); }
+    function ready() { cleanup(); try { old?.(); } finally { resolve(window.YT); } }
+    function failed() { cleanup(); script?.remove(); reject(new Error('YouTube API unavailable')); }
+    window.onYouTubeIframeAPIReady = ready;
+    if (!script) {
+      script = document.createElement('script');
       script.dataset.tessaviewYoutube = 'true';
       script.src = 'https://www.youtube.com/iframe_api';
-      script.onerror = () => reject(new Error('YouTube player could not load'));
+      script.addEventListener('error', failed);
       document.head.appendChild(script);
-    }
-  });
+    } else script.addEventListener('error', failed);
+    timeout = window.setTimeout(failed, 15000);
+  }).catch(error => { youtubeApi = null; throw error; });
   return youtubeApi;
 }
 
@@ -39,63 +46,101 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     try { return (JSON.parse(localStorage.getItem(`playlist-${panelId}`)) || []).map(normalizeEntry).filter(Boolean); }
     catch { return []; }
   });
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(() => {
+    try { return localStorage.getItem(`tessaview-selected-${panelId}`); } catch { return null; }
+  });
   const index = Math.max(0,queue.findIndex(e=>e.key===selected));
   const [input, setInput] = useState('');
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [error, setError] = useState('');
   const playerMount = useRef(null);
-  const player = useRef(null);
+  const youtubeSession = useRef(null);
+  const [retry, setRetry] = useState(0);
+  const [playerStatus, setPlayerStatus] = useState('loading');
+  const [playerError, setPlayerError] = useState('');
+  const twitchReady = useRef(false);
   const twitchMount = useRef(null);
   const twitchPlayer = useRef(null);
-  const playbackRef = useRef(playback);
-  playbackRef.current = playback;
   const current = queue[index];
   const currentKey = current?.key || '';
   const currentRef=useRef(current); currentRef.current=current;
+  const initialKey = useRef(current?.key);
+  const claimGlobalRef = useRef(claimGlobal); claimGlobalRef.current = claimGlobal;
+  const isYoutube = current?.platform === 'youtube';
   const queueRef=useRef(queue); queueRef.current=queue;
   const claimed=useRef(false);
   useEffect(()=>{ if(current){claimed.current=false;return;} if(globalCount && !claimed.current){const next=claimGlobal();if(next){claimed.current=true;setQueue([next]);setSelected(next.key);}} },[currentKey,globalCount,claimGlobal]);
 
-  useEffect(() => { localStorage.setItem(`playlist-${panelId}`, JSON.stringify(queue)); }, [panelId, queue]);
+  useEffect(() => { localStorage.setItem(`playlist-${panelId}`, JSON.stringify(queue)); if (currentKey) localStorage.setItem(`tessaview-selected-${panelId}`, currentKey); else localStorage.removeItem(`tessaview-selected-${panelId}`); }, [panelId, queue, currentKey]);
   useEffect(() => {
-    if (!current || current.platform !== 'youtube' || !playerMount.current) return;
-    let disposed = false;
-    let ticker;
+    if (!isYoutube || !playerMount.current) return;
+    let disposed = false, instance, ticker;
+    const mount = playerMount.current;
     const node = document.createElement('div');
-    playerMount.current.replaceChildren(node);
+    mount.replaceChildren(node);
+    const session = createYoutubeSession({
+      panelId, storage: localStorage,
+      onStatus: (status, message) => { setPlayerStatus(status); setPlayerError(message); },
+      onEnded: key => { if (currentRef.current?.key === key) removeKey(key); }
+    });
+    youtubeSession.current = session;
+    setPlayerStatus('loading'); setPlayerError('');
+    session.deadline('YouTube player did not initialize. Retry this panel.');
+    const save = () => session.save();
+    window.addEventListener('pagehide', save);
+    document.addEventListener('visibilitychange', save);
     getYoutubeApi().then(YT => {
       if (disposed) return;
-      player.current = new YT.Player(node, {
-        width: '100%', height: '100%', videoId: current.id,
-        playerVars: { autoplay: 1, rel: 0, playsinline: 1 },
+      const entry = currentRef.current;
+      if (entry?.platform !== 'youtube') return;
+      instance = new YT.Player(node, {
+        width: '100%', height: '100%', videoId: entry.id,
+        playerVars: {
+          autoplay: 0,
+          rel: 0,
+          playsinline: 1,
+          origin: window.location.origin,
+          start: Math.floor(restoreProgress(
+          localStorage, panelId, entry,
+         entry.key === initialKey.current
+  ))
+},
         events: {
           onReady: ev => {
-            if (playbackRef.current.paused) ev.target.pauseVideo();
-            const saved = Number(localStorage.getItem(`video-time-${panelId}-${current.id}`));
-            if (saved > 0) ev.target.seekTo(saved, true);
-            ticker = window.setInterval(() => {
-              try { const time = ev.target.getCurrentTime(); if (Number.isFinite(time)) localStorage.setItem(`video-time-${panelId}-${current.id}`, String(time)); } catch { /* player destroyed */ }
-            }, 1000);
+            if (disposed || ev.target !== instance) return;
+            const next = currentRef.current;
+            if (next?.platform === 'youtube') session.attach(ev.target, next, next.key === initialKey.current);
           },
-          onStateChange: ev => {
-            if (ev.data === YT.PlayerState.ENDED) {
-              localStorage.removeItem(`video-time-${panelId}-${current.id}`);
-              if (!disposed && currentRef.current?.key === current.key) removeKey(current.key);
-
-            }
-          }
+          onStateChange: ev => { if (!disposed) session.stateChanged(ev); },
+          onError: ev => { if (!disposed && ev.target === instance) session.fail(`YouTube player error (${ev.data}). Retry or skip this video.`); },
+          onAutoplayBlocked: () => { /* Manual playback remains available through the native player. */ }
         }
       });
-    }).catch(() => { if (!disposed) setError('Unable to load YouTube player.'); });
-    return () => { disposed = true; clearInterval(ticker); try { player.current?.destroy(); } catch { /* noop */ } player.current = null; if (playerMount.current?.contains(node)) playerMount.current.replaceChildren(); };
-  }, [currentKey, panelId]);
+      ticker = window.setInterval(() => session.tick(), 1000);
+    }).catch(() => { if (!disposed) session.fail('Unable to load YouTube player. Retry this panel.'); });
+    return () => {
+      disposed = true; session.dispose(); clearInterval(ticker);
+      window.removeEventListener('pagehide', save);
+      document.removeEventListener('visibilitychange', save);
+      if (youtubeSession.current === session) youtubeSession.current = null;
+      try { instance?.destroy(); } catch { /* iframe already removed */ }
+      mount.replaceChildren();
+    };
+  // Only a provider switch, panel unmount or explicit retry replaces the iframe.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isYoutube, panelId, retry]);
+
+  useEffect(() => {
+    if (isYoutube) youtubeSession.current?.cue(currentRef.current, currentKey === initialKey.current);
+  }, [isYoutube, currentKey]);
 
   useEffect(() => {
     if (!current || !['twitch', 'twitch-vod'].includes(current.platform) || !twitchMount.current) return;
     let disposed = false;
+    const mount = twitchMount.current;
     const node = document.createElement('div');
-    twitchMount.current.replaceChildren(node);
+    mount.replaceChildren(node);
+    twitchReady.current = false;
     getTwitchApi().then(Twitch => {
       if (disposed) return;
       const options = { width: '100%', height: '100%', autoplay: false, parent: [window.location.hostname] };
@@ -105,28 +150,27 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
       twitchPlayer.current = instance;
       instance.addEventListener(Twitch.Player.READY, () => {
         if (disposed) return;
-        // Twitch starts paused by default. A prior Play All command should also apply
-        // if the embed was still loading when the command was issued.
-        if (playbackRef.current.sequence > 0 && !playbackRef.current.paused) {
-          try { instance.play(); } catch { /* playback may be blocked */ }
-        }
+        twitchReady.current = true;
       });
     }).catch(() => { if (!disposed) setError('Unable to load Twitch player.'); });
     return () => {
       disposed = true;
       try { twitchPlayer.current?.pause(); } catch { /* noop */ }
       twitchPlayer.current = null;
-      if (twitchMount.current?.contains(node)) twitchMount.current.replaceChildren();
+      twitchReady.current = false;
+      mount.replaceChildren();
     };
   }, [currentKey]);
 
+  const lastCommand = useRef(playback.sequence);
   useEffect(() => {
-    if (!playback.sequence) return;
+    if (lastCommand.current === playback.sequence) return;
+    lastCommand.current = playback.sequence;
+    if (youtubeSession.current?.entryKey === currentRef.current?.key) {
+      youtubeSession.current?.command(playback.paused ? 'pause' : 'play');
+    }
     try {
-      if (playback.paused) player.current?.pauseVideo();
-      else player.current?.playVideo();
-    } catch { /* player may not be ready */ }
-    try {
+      if (!twitchReady.current) return;
       if (playback.paused) twitchPlayer.current?.pause();
       else twitchPlayer.current?.play();
     } catch { /* player may not be ready or playback blocked */ }
@@ -141,9 +185,20 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
   }
   function removeKey(key) {
     const prev=queueRef.current; const pos=prev.findIndex(e=>e.key===key); if(pos<0)return;
-    const next=prev.filter(e=>e.key!==key); queueRef.current=next;
+    const next=prev.filter(e=>e.key!==key);
+    // Claim the next global item before rendering an empty panel. This keeps the
+    // existing YouTube iframe alive during the most common global-queue transition.
+    if (!next.length && currentRef.current?.key === key) {
+      const replacement = claimGlobalRef.current();
+      if (replacement) next.push(replacement);
+    }
+    queueRef.current=next;
     if(currentRef.current?.key===key) {setSelected(next[Math.min(pos,next.length-1)]?.key || null); currentRef.current=null;}
     setQueue(next);
+    // Persist the queue immediately: a refresh must not resurrect a completed entry.
+    try { localStorage.setItem(`playlist-${panelId}`, JSON.stringify(next));
+      if (currentRef.current === null) { const key = next[Math.min(pos,next.length-1)]?.key; if (key) localStorage.setItem(`tessaview-selected-${panelId}`, key); else localStorage.removeItem(`tessaview-selected-${panelId}`); }
+    } catch { /* storage unavailable */ }
   }
   function remove(i) { if(queue[i]) removeKey(queue[i].key); }
   function move(a,b) { setSelected(current?.key || null); setQueue(prev=>reorder(prev,a,b)); }
@@ -153,12 +208,14 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
       {['twitch', 'twitch-vod'].includes(current?.platform) && <div className="twitch-mount" ref={twitchMount} />}
       {!current && <div className="empty-state"><strong>TessaView</strong><span>Paste a YouTube or Twitch URL to begin</span></div>}
     </div>
+    {isYoutube && playerError && <div className="player-recovery" role="alert"><span>{playerError}</span><button onClick={() => setRetry(n => n + 1)}>Retry</button><button onClick={() => remove(index)}>Skip</button></div>}
     <div className="panel-controls">
       <div className="panel-input-row">
         <input aria-label={`Video URL for ${panelId}`} placeholder="YouTube or Twitch URL" value={input} onChange={e => { setInput(e.target.value); setError(''); }} onKeyDown={e => { if (e.key === 'Enter') add(); }} />
         <button onClick={add}>Add</button>
         <button onClick={() => setPlaylistOpen(v => !v)} aria-expanded={playlistOpen}>Queue ({queue.length})</button>
         <button disabled={!current} onClick={() => remove(index)}>Skip</button>
+        {isYoutube && <button onClick={() => setRetry(n => n + 1)} title={`Reload this player only (${playerStatus})`}>Retry</button>}
       </div>
       {error && <div className="panel-error" role="alert">{error}</div>}
       {playlistOpen && <QueueList queue={queue} index={index} select={i=>setSelected(queue[i].key)} remove={remove} move={move}/> }
