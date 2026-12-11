@@ -1,13 +1,8 @@
-import { useEffect, useState, useRef } from 'react';
-const titles = new Map();
-function titleFor(item) {
-  if (!titles.has(item.url)) titles.set(item.url, fetch('https://www.youtube.com/oembed?format=json&url='+encodeURIComponent(item.url)).then(r=>{if(!r.ok) throw Error(); return r.json();}).then(d=>d.title).catch(()=>null));
-  return titles.get(item.url);
-}
+import { useRef } from 'react';
+import { useVideoMetadata } from '../useVideoMetadata.js';
 function Title({item}) {
-  const [title,setTitle]=useState(null);
-  useEffect(()=>{let active=true; setTitle(null); if(item.platform==='youtube') titleFor(item).then(t=>{if(active)setTitle(t);}); return ()=>{active=false;};},[item.url,item.platform]);
-  return title || (item.platform==='twitch' ? `Twitch · ${item.id}` : item.url);
+  const metadata = useVideoMetadata(item.platform === 'youtube' ? item.id : null, item.key);
+  return metadata?.title || (item.platform === 'twitch' ? `Twitch · ${item.id}` : item.url);
 }
 export default function QueueList({queue,index=-1,select,remove,move}) {
  const dragging=useRef(null);

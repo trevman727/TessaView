@@ -3,6 +3,7 @@ import VideoPanel from './components/VideoPanel';
 import './App.css';
 import { fitTracks, dividerPosition, dragTracks, GAP, MIN_WIDTH, MIN_HEIGHT } from './gridSizing.js';
 import QueueList from './components/QueueList';
+import { metadataClient } from './metadataClient.js';
 import { normalizeEntry, parseVideoUrl, keyed, reorder } from './video';
 
 const OPTIONS = { '1×2': [1,2], '2×1': [2,1], '2×2': [2,2], '3×2': [3,2], '3×3': [3,3] };
@@ -33,6 +34,9 @@ export default function App() {
   }, []);
   const [globalQueue,setGlobalQueue] = useState(()=>read('tessaview-global-queue',[]).map(normalizeEntry).filter(Boolean));
   const globalRef=useRef(globalQueue);
+  useEffect(() => {
+    for (const entry of globalQueue.slice(0, 9)) if (entry.platform === 'youtube') void metadataClient.get(entry.id, 1);
+  }, [globalQueue]);
   const [globalOpen,setGlobalOpen]=useState(false);
   const [panelOpen,setPanelOpen]=useState(null);
   const [drawerTarget,setDrawerTarget]=useState(null);

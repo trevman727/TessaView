@@ -31,3 +31,5 @@
 .video-panel{border:0}
 .resize-handle.vertical{width:4px}
 .resize-handle.horizontal{height:4px}
+
+.metadata-state{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:12px;text-align:center;padding:20px;background:#151922;color:#d1d5db;font-size:13px;overflow:auto}.metadata-state strong{font-size:16px;color:#f5f5f5}.metadata-state>div{display:flex;flex-wrap:wrap;justify-content:center;gap:7px}.metadata-state button,.metadata-state a{padding:7px 12px;border:1px solid #434a56;border-radius:5px;background:#292f3b;color:#f5f5f5;text-decoration:none}
