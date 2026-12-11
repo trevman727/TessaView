@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMetadataClient, normalizeMetadata, METADATA_TTL } from '../src/metadataClient.js';
+import { createMetadataClient, normalizeMetadata, METADATA_TTL, METADATA_RECHECK_INTERVAL, metadataRefreshDelay } from '../src/metadataClient.js';
 const id = 'abcdefghijk';
 const item = id => ({ id, title: 'Video', eligibility: 'eligible', madeForKids: false, embeddable: true });
 const client = fetchImpl => createMetadataClient({ fetchImpl, batchDelay: 0, requestInterval: 0 });
@@ -38,4 +38,34 @@ test('cached metadata expires and is looked up again', async () => {
   const c=createMetadataClient({now:()=>now,batchDelay:0,requestInterval:0,fetchImpl:async()=>{calls++;return Response.json({videos:[item(id)]});}});
   await c.get(id); await c.get(id); assert.equal(calls,1);
   now=METADATA_TTL; assert.equal(c.peek(id),null); await c.get(id); assert.equal(calls,2);
+});
+
+test('cache eviction timer removes unused data without evicting replacements', async () => {
+  let now = 0, calls = 0;
+  const timers = [];
+  const c = createMetadataClient({ now: () => now, batchDelay: 0, requestInterval: 0,
+    expire: (fn, delay) => timers.push({fn, delay}),
+    fetchImpl: async () => { calls++; return Response.json({ videos: [item(id)] }); } });
+  const first = await c.get(id);
+  assert.equal(first.checkedAt, 0);
+  assert.equal(timers[0].delay, METADATA_TTL);
+  now = METADATA_TTL;
+  const second = await c.get(id);
+  timers[0].fn();
+  assert.equal(c.peek(id), second);
+  assert.equal(calls, 2);
+  now += METADATA_TTL;
+  timers[1].fn();
+  assert.equal(c.peek(id), null);
+});
+test('long-running entries recheck daily based on retrieval time, not render time', () => {
+  const value = { checkedAt: 1000, retryable: false };
+  assert.equal(metadataRefreshDelay(value, 1000), METADATA_RECHECK_INTERVAL);
+  assert.equal(metadataRefreshDelay(value, 1000 + METADATA_TTL), METADATA_RECHECK_INTERVAL - METADATA_TTL);
+  assert.equal(metadataRefreshDelay(value, 1000 + METADATA_RECHECK_INTERVAL), 0);
+  assert.equal(metadataRefreshDelay({ ...value, retryable: true }, 1000), null);
+  assert.equal(metadataRefreshDelay(null, 1000), null);
+});
+test('unverified responses do not retain titles', () => {
+  assert.equal(normalizeMetadata(id, { ...item(id), madeForKids: null }).title, null);
 });

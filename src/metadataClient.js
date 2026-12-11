@@ -1,6 +1,20 @@
 const ID = /^[A-Za-z0-9_-]{11}$/;
 const MAX_BATCH = 50;
 export const METADATA_TTL = 5 * 60 * 1000;
+export const METADATA_RECHECK_INTERVAL = 24 * 60 * 60 * 1000;
+export const METADATA_DISCARD_AGE = 29 * METADATA_RECHECK_INTERVAL;
+
+export function metadataRefreshDelay(value, now = Date.now()) {
+  if (!value || value.retryable || !Number.isFinite(value.checkedAt)) return null;
+  return Math.max(0, Math.min(METADATA_RECHECK_INTERVAL, value.checkedAt + METADATA_RECHECK_INTERVAL - now));
+}
+
+function scheduleExpiry(fn, delay) {
+  const timer = setTimeout(fn, delay);
+  // Browser timers are numbers; Node timers should not keep unit tests alive.
+  timer?.unref?.();
+  return timer;
+}
 const STATES = new Set(['eligible', 'made_for_kids', 'embedding_disabled', 'unavailable', 'unverified']);
 const unavailable = id => ({ id, title: null, eligibility: 'unverified', retryable: true });
 
@@ -11,11 +25,11 @@ export function normalizeMetadata(id, item) {
     item.embeddable === false ? 'embedding_disabled' :
     item.eligibility === 'eligible' && item.madeForKids === false && item.embeddable === true ? 'eligible' :
     item.eligibility === 'unavailable' ? 'unavailable' : 'unverified';
-  return { id, title, eligibility, retryable: eligibility === 'unverified' };
+  return { id, title: eligibility === 'unverified' ? null : title, eligibility, retryable: eligibility === 'unverified' };
 }
 
 export function createMetadataClient({ fetchImpl = (...args) => fetch(...args), now = () => Date.now(),
-  schedule = (fn, delay) => setTimeout(fn, delay), batchDelay = 30, requestInterval = 2500 } = {}) {
+  schedule = (fn, delay) => setTimeout(fn, delay), expire = scheduleExpiry, batchDelay = 30, requestInterval = 2500 } = {}) {
   const cache = new Map(), pending = new Map();
   let scheduled = false, busy = false, lastRequest = -Infinity;
   function peek(id) {
@@ -48,11 +62,16 @@ export function createMetadataClient({ fetchImpl = (...args) => fetch(...args), 
       byId = new Map(data.videos.map(item => [item?.id, item]));
     } catch { /* No fallback to unverified embedding. */ }
     for (const p of batch) {
-      const value = normalizeMetadata(p.id, byId.get(p.id));
+      const value = { ...normalizeMetadata(p.id, byId.get(p.id)), checkedAt: now() };
       if (!value.retryable) {
         for (const [id, entry] of cache) if (entry.expires <= now()) cache.delete(id);
         if (cache.size >= 3000) cache.delete(cache.keys().next().value);
-        cache.set(p.id, { value, expires: now() + METADATA_TTL });
+        const entry = { value, expires: value.checkedAt + METADATA_TTL };
+        const id = p.id;
+        cache.set(id, entry);
+        // Delete even when the user never asks for this ID again. An old timer
+        // must not evict a replacement fetched after this entry expired.
+        expire(() => { if (cache.get(id) === entry) cache.delete(id); }, METADATA_TTL);
       }
       pending.delete(p.id); p.resolve(value);
     }
