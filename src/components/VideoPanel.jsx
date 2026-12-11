@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { normalizeEntry, parseVideoUrl, keyed, reorder } from '../video';
 import QueueList from './QueueList';
 import { createYoutubeSession, restoreProgress } from '../youtubeSession.js';
+import { observePlaybackVisibility } from '../playbackVisibility.js';
 
 let youtubeApi;
 function getYoutubeApi() {
@@ -64,6 +65,29 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
   const twitchReady = useRef(false);
   const twitchMount = useRef(null);
   const twitchPlayer = useRef(null);
+  const stage = useRef(null);
+  const visibility = useRef(null);
+  const [visible, setVisible] = useState(false);
+  function canPlay() { return visibility.current?.allowed() === true; }
+  function pauseHiddenTwitch() {
+    if (canPlay() || !twitchReady.current) return;
+    try {
+      const player = twitchPlayer.current;
+      if (player && !player.isPaused()) player.pause();
+    } catch { /* player may still be initializing */ }
+  }
+  useEffect(() => {
+    if (!stage.current) return;
+    const watcher = observePlaybackVisibility(stage.current, allowed => {
+      setVisible(allowed);
+      if (!allowed) {
+        youtubeSession.current?.enforceVisibility();
+        pauseHiddenTwitch();
+      }
+    });
+    visibility.current = watcher;
+    return () => { watcher.disconnect(); visibility.current = null; };
+  }, []);
   const current = queue[index];
   const currentKey = current?.key || '';
   const currentRef=useRef(current); currentRef.current=current;
@@ -82,7 +106,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     const node = document.createElement('div');
     mount.replaceChildren(node);
     const session = createYoutubeSession({
-      panelId, storage: localStorage,
+      panelId, storage: localStorage, canPlay,
       onStatus: (status, message, key, ready) => { setPlayerStatus(status); setPlayerError(message); setReadyEntry(ready ? key : null); },
       onEnded: key => { if (currentRef.current?.key === key) removeKey(key); }
     });
@@ -131,7 +155,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
 
   useEffect(() => {
     if (!current || !['twitch', 'twitch-vod'].includes(current.platform) || !twitchMount.current) return;
-    let disposed = false;
+    let disposed = false, ticker;
     const mount = twitchMount.current;
     const node = document.createElement('div');
     mount.replaceChildren(node);
@@ -150,15 +174,21 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
         twitchReady.current = true;
         twitchUnstarted.current = true;
         setReadyEntry(current.key);
+        pauseHiddenTwitch();
       });
-      instance.addEventListener(Twitch.Player.PLAY, () => {
+      const onPlay = () => {
         if (disposed) return;
         twitchUnstarted.current = false;
         setReadyEntry(null);
-      });
+        // Catch native controls and delayed playback events as well as global commands.
+        if (!canPlay()) { try { instance.pause(); } catch { /* not ready */ } }
+      };
+      instance.addEventListener(Twitch.Player.PLAY, onPlay);
+      instance.addEventListener(Twitch.Player.PLAYING, onPlay);
+      ticker = window.setInterval(pauseHiddenTwitch, 1000);
     }).catch(() => { if (!disposed) setError('Unable to load Twitch player.'); });
     return () => {
-      disposed = true;
+      disposed = true; clearInterval(ticker);
       try { twitchPlayer.current?.pause(); } catch { /* noop */ }
       twitchPlayer.current = null;
       twitchReady.current = false;
@@ -169,9 +199,9 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
 
   // Report only the ready state for this exact active entry; clear on unmount.
   useEffect(() => {
-    reportReady(panelId, readyEntry === currentKey && currentKey ? currentKey : null);
+    reportReady(panelId, visible && readyEntry === currentKey && currentKey ? currentKey : null);
     return () => reportReady(panelId, null);
-  }, [panelId, readyEntry, currentKey, reportReady]);
+  }, [panelId, readyEntry, currentKey, reportReady, visible]);
 
   const lastCommand = useRef(playback.sequence);
   useEffect(() => {
@@ -179,7 +209,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
     lastCommand.current = playback.sequence;
     const { action, targets } = playback;
     const entry = currentRef.current;
-    if (!entry || (action === 'ready' && targets?.[panelId] !== entry.key)) return;
+    if (!entry || (action !== 'pause' && !canPlay()) || (action === 'ready' && targets?.[panelId] !== entry.key)) return;
     if (entry.platform === 'youtube' && youtubeSession.current?.entryKey === entry.key) {
       youtubeSession.current.command(action);
       return;
@@ -220,7 +250,7 @@ export default function VideoPanel({ panelId, playback, globalCount, claimGlobal
   function remove(i) { if(queue[i]) removeKey(queue[i].key); }
   function move(a,b) { setSelected(current?.key || null); setQueue(prev=>reorder(prev,a,b)); }
   return <section className="video-panel" aria-label={`Video panel ${panelId}`}>
-    <div className="video-stage">
+    <div className="video-stage" ref={stage}>
       {current?.platform === 'youtube' && <div className="youtube-mount" ref={playerMount} />}
       {['twitch', 'twitch-vod'].includes(current?.platform) && <div className="twitch-mount" ref={twitchMount} />}
       {!current && <div className="empty-state"><strong>TessaView</strong><button className="empty-add" onClick={()=>openControls(panelId)}>Add a video · Panel {panelId.slice(6)}</button></div>}

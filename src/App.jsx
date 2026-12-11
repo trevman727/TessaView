@@ -129,9 +129,9 @@ export default function App() {
       {toolbarOpen && <div id="global-toolbar-content" className="toolbar-content">
         <span className="brand">TessaView</span>
         <label>Layout <select value={layout} onChange={e => setLayout(e.target.value)}>{Object.keys(OPTIONS).map(k => <option key={k}>{k}</option>)}</select></label>
-        <button onClick={() => sendPlayback('play')}>▶ Play All</button>
+        <button onClick={() => sendPlayback('play')} title="Start or resume visible players">▶ Play All</button>
         <button onClick={() => sendPlayback('pause')}>⏸ Pause All</button>
-        <button className="play-ready" disabled={!readyCount} onClick={() => sendPlayback('ready')} title="Start only cued videos that have not played yet">▶ Play Ready ({readyCount})</button>
+        <button className="play-ready" disabled={!readyCount} onClick={() => sendPlayback('ready')} title="Start only visible cued videos that have not played yet">▶ Play Ready ({readyCount})</button>
         <label>Panel <select aria-label="Individual panel controls" value={panelOpen || ''} onChange={e=>{ if(e.target.value) openPanel(e.target.value); else setPanelOpen(null); }}><option value="">Choose panel</option>{Array.from({length:rows*cols},(_,i)=><option key={i} value={`panel-${i+1}`}>Panel {i+1}</option>)}</select></label>
         <button onClick={()=>{setPanelOpen(null);setGlobalOpen(v=>!v);}} aria-expanded={globalOpen}>Global Queue ({globalQueue.length})</button>
         <button onClick={() => setSizes(prev => ({ ...prev, [layout]: {} }))}>Equalize</button>

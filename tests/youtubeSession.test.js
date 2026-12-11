@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createYoutubeSession, progressKey, restoreProgress } from '../src/youtubeSession.js';
 const a={id:'aaaaaaaaaaa',key:'entry-a'}, b={id:'bbbbbbbbbbb',key:'entry-b'}, repeat={id:a.id,key:'entry-c'};
-function setup() {
+function setup(canPlay = () => true) {
   const data=new Map();
   const storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k)};
   const pending=new Map(); let seq=0;
@@ -12,7 +12,7 @@ function setup() {
     getVideoUrl(){return `https://www.youtube.com/watch?v=${this.id}`;},getCurrentTime(){return this.time;},getPlayerState(){return this.state;},
     cueVideoById(v){calls.push(['cue',v]);this.id=v.videoId;this.state=-1;this.time=0;},
     playVideo(){calls.push(['play']);},pauseVideo(){calls.push(['pause']);}};
-  const session=createYoutubeSession({panelId:'panel-1',storage,onStatus:(s,m)=>statuses.push([s,m]),onEnded:k=>ended.push(k),timers});
+  const session=createYoutubeSession({panelId:'panel-1',storage,onStatus:(s,m)=>statuses.push([s,m]),onEnded:k=>ended.push(k),timers,canPlay});
   function event(state,time=player.time){player.state=state;player.time=time;session.stateChanged({target:player,data:state});}
   const key=e=>progressKey('panel-1',e);
   return {storage,session,player,event,key,calls,statuses,ended,pending};
@@ -68,4 +68,33 @@ test('buffering or unexpected recuing does not mark a previously played video re
   const {session,player,event}=setup();session.attach(player,a,false);event(5);event(3);
   assert.equal(session.isReady(),false);assert.equal(session.command('ready'),false);
   event(1,10);event(5);assert.equal(session.isReady(),false);assert.equal(session.command('ready'),false);
+});
+
+test('hidden players reject global play and ready; showing does not start playback',()=>{
+  let visible=false; const {session,player,event,calls}=setup(()=>visible);
+  session.attach(player,a);event(5);
+  assert.equal(session.command('play'),false);assert.equal(session.command('ready'),false);
+  visible=true;assert.equal(session.enforceVisibility(),false);
+  assert.equal(calls.some(c=>c[0]==='play'),false);
+  assert.equal(session.command('ready'),true);
+});
+test('hiding an active player preserves progress and pauses without restarting on return',()=>{
+  let visible=true; const {session,player,event,calls,storage,key}=setup(()=>visible);
+  session.attach(player,a);event(5);session.command('play');event(1,100);player.time=123;
+  visible=false;assert.equal(session.enforceVisibility(),true);assert.equal(storage.getItem(key(a)),'123');
+  assert.equal(calls.at(-1)[0],'pause');event(2,123);visible=true;
+  assert.equal(session.enforceVisibility(),false);assert.equal(calls.filter(c=>c[0]==='play').length,1);
+  assert.equal(session.isReady(),false);assert.equal(session.command('play'),true);
+});
+test('late native playback and buffering while hidden are paused',()=>{
+  let visible=true;const {session,player,event,calls}=setup(()=>visible);
+  session.attach(player,a);event(5);session.command('play');visible=false;
+  event(3);assert.equal(calls.at(-1)[0],'pause');event(1,4);assert.equal(calls.at(-1)[0],'pause');
+});
+test('hidden unstarted cues stay ready without a pause command; next video is still cued',()=>{
+  let visible=true;const {session,player,event,calls}=setup(()=>visible);
+  session.attach(player,a);event(5);visible=false;assert.equal(session.enforceVisibility(),false);
+  assert.equal(session.isReady(),true);assert.equal(calls.filter(c=>c[0]==='pause').length,0);
+  session.cue(b);event(5);assert.equal(session.command('ready'),false);visible=true;
+  assert.equal(session.isReady(),true);assert.equal(calls.filter(c=>c[0]==='play').length,0);
 });

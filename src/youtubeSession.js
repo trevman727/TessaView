@@ -14,7 +14,7 @@ export function restoreProgress(storage, panelId, entry, migrateLegacy = false) 
   try { storage.setItem(key, String(time)); } catch { /* storage unavailable */ }
   return time;
 }
-export function createYoutubeSession({ panelId, storage, onStatus, onEnded, timeoutMs = 20000, timers = globalThis }) {
+export function createYoutubeSession({ panelId, storage, onStatus, onEnded, timeoutMs = 20000, timers = globalThis, canPlay = () => true }) {
   let player = null, entry = null, status = 'loading', statusMessage = '', timeout, disposed = false;
   let played = false, completed = false, resumeConfirmed = false, start = 0, last = 0;
   const setStatus = (value, message = '') => { if (status === value && statusMessage === message) return; status = value; statusMessage = message; if (!disposed) onStatus(value, message, entry?.key, value === 'ready' && !played); };
@@ -61,8 +61,19 @@ export function createYoutubeSession({ panelId, storage, onStatus, onEnded, time
     clearDeadline(); player = instance;
     cue(next, migrateLegacy);
   }
+  function enforceVisibility() {
+    if (disposed || !player || canPlay()) return false;
+    try {
+      const state = player.getPlayerState();
+      if (state !== 1 && state !== 3) return false;
+      save();
+      player.pauseVideo();
+      return true;
+    } catch { return false; }
+  }
   function stateChanged(event) {
-    if (disposed || event.target !== player || status === 'error' || completed || !matches()) return;
+    if (disposed || event.target !== player) return;
+    if (status === 'error' || completed || !matches()) { enforceVisibility(); return; }
     const state = event.data;
     // Ignore queued state notifications that no longer reflect the live player.
     try { if (player.getPlayerState() !== state) return; } catch { return; }
@@ -75,6 +86,7 @@ export function createYoutubeSession({ panelId, storage, onStatus, onEnded, time
       try { storage.setItem(progressKey(panelId, entry), '0'); storage.removeItem(legacyKey(panelId, entry)); } catch { /* unavailable */ }
       setStatus('ended'); onEnded(entry.key);
     }
+    if (state === 1 || state === 3) enforceVisibility();
   }
   function tick() { if (disposed || !player) return; try { stateChanged({ target: player, data: player.getPlayerState() }); } catch { /* not ready */ } save(); }
   function isReady() {
@@ -82,6 +94,7 @@ export function createYoutubeSession({ panelId, storage, onStatus, onEnded, time
     try { return player.getPlayerState() === 5; } catch { return false; }
   }
   function command(action) {
+    if (action !== 'pause' && !canPlay()) return false;
     if (disposed || !player || !entry || !matches() || ['loading', 'error', 'ended'].includes(status)) return false;
     if (action === 'ready' && !isReady()) return false;
     if (action === 'pause' && isReady()) return true;
@@ -89,5 +102,5 @@ export function createYoutubeSession({ panelId, storage, onStatus, onEnded, time
     catch { fail('Unable to control YouTube. Retry this panel.'); return false; }
   }
   function dispose() { if (disposed) return; save(); disposed = true; clearDeadline(); }
-  return { attach, cue, stateChanged, command, save, tick, dispose, fail, deadline, isReady, get entryKey() { return entry?.key; } };
+  return { attach, cue, stateChanged, command, save, tick, dispose, fail, deadline, isReady, enforceVisibility, get entryKey() { return entry?.key; } };
 }
