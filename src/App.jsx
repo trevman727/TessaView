@@ -6,7 +6,7 @@ import QueueList from './components/QueueList';
 import { metadataClient } from './metadataClient.js';
 import { normalizeEntry, parseVideoUrl, keyed, reorder } from './video';
 
-const OPTIONS = { '1×2': [1,2], '2×1': [2,1], '2×2': [2,2], '3×2': [3,2], '3×3': [3,3] };
+const OPTIONS = { '1×2': [1,2], '2×1': [2,1], '2×2': [2,2], '2×3': [2,3], '3×2': [3,2], '3×3': [3,3] };
 // Read new TessaView preferences first, then import existing QuadView preferences.
 // Legacy keys must remain recognizable so an in-place upgrade preserves layouts.
 const read = (key, fallback, legacyKey) => {
@@ -18,7 +18,7 @@ const read = (key, fallback, legacyKey) => {
 };
 const equal = n => Array(n).fill(100/n);
 
-export default function App() {
+export default function App({onReset}) {
   const [layout, setLayout] = useState(() => OPTIONS[read('tessaview-layout', '2×2', 'quadview-layout')] ? read('tessaview-layout', '2×2', 'quadview-layout') : '2×2');
   const [sizes, setSizes] = useState(() => read('tessaview-sizes', {}, 'quadview-sizes'));
   const [toolbarOpen, setToolbarOpen] = useState(false);
@@ -139,6 +139,9 @@ export default function App() {
         <label>Panel <select aria-label="Individual panel controls" value={panelOpen || ''} onChange={e=>{ if(e.target.value) openPanel(e.target.value); else setPanelOpen(null); }}><option value="">Choose panel</option>{Array.from({length:rows*cols},(_,i)=><option key={i} value={`panel-${i+1}`}>Panel {i+1}</option>)}</select></label>
         <button onClick={()=>{setPanelOpen(null);setGlobalOpen(v=>!v);}} aria-expanded={globalOpen}>Global Queue ({globalQueue.length})</button>
         <button onClick={() => setSizes(prev => ({ ...prev, [layout]: {} }))}>Equalize</button>
+        <a className="policy-link" href="?policy=privacy" target="_blank" rel="noopener">Privacy</a>
+        <a className="policy-link" href="?policy=terms" target="_blank" rel="noopener">Terms</a>
+        <button onClick={onReset}>Clear TessaView Data</button>
         <button onClick={hideToolbar} title="Restore with H when the page has focus, or right-click any grid divider">Hide HUD (H)</button>
         <button onClick={() => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.(); else document.exitFullscreen?.(); }}>Fullscreen</button>
       </div>}
